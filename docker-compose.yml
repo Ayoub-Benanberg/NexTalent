@@ -1,0 +1,24 @@
+services:
+  backend:
+    build: ./backend
+    environment:
+      NEXTALENT_MODE: ${NEXTALENT_MODE:-demo}
+      A2A_BASE_URL: ${A2A_BASE_URL:-}
+      A2A_API_KEY: ${A2A_API_KEY:-}
+      A2A_API_KEY_HEADER: ${A2A_API_KEY_HEADER:-X-A2A-API-Key}
+      CORS_ORIGINS: http://localhost:5173,http://localhost:8088
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+  frontend:
+    build: ./frontend
+    ports:
+      - "8088:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
