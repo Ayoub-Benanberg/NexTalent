@@ -329,7 +329,8 @@ class DemoStore:
         return task
 
     def ask_question(self, case_id: str, question: str) -> tuple[Question, AgentRun]:
-        semantic = f"ANSWER_QUESTION:{case_id}:{hashlib.sha256(question.lower().encode()).hexdigest()[:16]}"
+        question_hash = hashlib.sha256(question.lower().encode()).hexdigest()[:16]
+        semantic = f"ANSWER_QUESTION:{case_id}:{question_hash}:{uuid.uuid4().hex[:8]}"
         run = self.create_run(case_id, RunOperation.ANSWER_QUESTION, semantic, {"question": question})
         timestamp = now()
         q = Question(id=new_id("q"), case_id=case_id, run_id=run.id, question=question, status=RunStatus.RUNNING, created_at=timestamp)
@@ -338,16 +339,16 @@ class DemoStore:
         case.questions.insert(0, q)
         return q, run
 
-    def complete_question(self, question_id: str) -> Question:
+    def complete_question(self, question_id: str, answer: str | None = None, citations: list[str] | None = None) -> Question:
         question = self.questions[question_id]
         case = self.require_case(question.case_id)
         plan = case.plans[0] if case.plans else None
         due = ", ".join(task.title for task in (plan.tasks[:3] if plan else []))
-        question.answer = (
+        question.answer = answer or (
             f"For {case.employee_first_name}, the answer is based on the current case record, CV profile, and plan version "
             f"{plan.version if plan else 'not generated yet'}. Key related items: {due or 'no plan tasks yet'}."
         )
-        question.citations = ["Employee profile", "Current onboarding plan", "Document inventory"]
+        question.citations = citations or ["Employee profile", "Current onboarding plan", "Document inventory"]
         question.status = RunStatus.COMPLETED
         question.answered_at = now()
         run = self.runs[question.run_id]
@@ -356,6 +357,19 @@ class DemoStore:
         run.updated_at = now()
         run.result = {"question_id": question.id, "answer": question.answer}
         run.validation_status = "PASSED"
+        return question
+
+    def fail_question(self, question_id: str, code: str, message: str) -> Question:
+        question = self.questions[question_id]
+        question.status = RunStatus.FAILED
+        question.answered_at = now()
+        run = self.runs[question.run_id]
+        run.status = RunStatus.FAILED
+        run.error_code = code
+        run.error_message = message
+        run.completed_at = now()
+        run.updated_at = run.completed_at
+        run.validation_status = "FAILED"
         return question
 
     def compute_progress(self, plan: Plan) -> int:

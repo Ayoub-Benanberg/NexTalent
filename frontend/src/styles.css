@@ -383,6 +383,7 @@ kbd { border: 1px solid #d8dfdc; border-bottom-color: #c5cfcb; border-radius: 4p
 .chat-user, .chat-assistant { width: fit-content; max-width: min(720px, 100%); border-radius: 7px; padding: 10px 12px; font-size: 12px; line-height: 1.45; }
 .chat-user { justify-self: end; background: var(--teal); color: #fff; }
 .chat-assistant { background: #fff; border: 1px solid var(--line); color: #35433e; }
+.chat-assistant.failed { background: var(--red-soft); border-color: #f0cdca; color: #913735; }
 .chat-pair small { color: var(--muted); font-size: 9px; }
 .suggestions { display: flex; gap: 7px; flex-wrap: wrap; }
 .suggestions button { border: 1px solid var(--line); border-radius: 20px; background: #fff; color: #4d5d57; padding: 7px 10px; font-size: 10px; font-weight: 600; cursor: pointer; }

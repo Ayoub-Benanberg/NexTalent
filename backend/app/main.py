@@ -3,11 +3,13 @@ from __future__ import annotations
 import hashlib
 import os
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 from .a2a_adapter import A2AAdapter
+from .rag_adapter import RagAdapter
 from .schemas import (
     AgentRun,
     AskQuestionRequest,
@@ -32,14 +34,30 @@ from .schemas import (
 )
 from .store import DEMO_PASSWORD, MAX_UPLOAD_SIZE, store
 
+
+def load_env_file() -> None:
+    env_path = Path(__file__).resolve().parents[2] / ".env"
+    if not env_path.exists():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ[key.strip()] = value.strip().strip('"').strip("'")
+
+
+load_env_file()
 MODE = os.getenv("NEXTALENT_MODE", "demo").lower()
 IS_DEMO = MODE == "demo"
 CALLBACK_SECRET = os.getenv("WORKFLOW_CALLBACK_SECRET", "dev-callback-secret")
+BACKEND_PUBLIC_URL = os.getenv("BACKEND_PUBLIC_URL", "http://localhost:8002").rstrip("/")
 adapter = A2AAdapter(
     os.getenv("A2A_BASE_URL", ""),
     os.getenv("A2A_API_KEY", ""),
     os.getenv("A2A_API_KEY_HEADER", "X-A2A-API-Key"),
 )
+rag_adapter = RagAdapter()
 
 app = FastAPI(title="NexTalent API", version="0.2.0")
 app.add_middleware(
@@ -82,7 +100,18 @@ def get_run_or_404(run_id: str) -> AgentRun:
 @app.get("/api/health", response_model=HealthResponse)
 async def health() -> HealthResponse:
     if IS_DEMO:
-        return HealthResponse(mode="demo", status="ok", ready=True, reference={"note": "Local deterministic demo mode.", "external_workflow": bool(adapter.configured)})
+        return HealthResponse(
+            mode="demo",
+            status="ok",
+            ready=True,
+            reference={
+                "note": "Local deterministic demo mode.",
+                "external_workflow": bool(adapter.configured),
+                "rag_workflow": bool(rag_adapter.configured),
+                "rag_flow_id": rag_adapter.flow_id,
+                "rag_webhook_callback": rag_adapter.uses_webhook_callback,
+            },
+        )
     return await adapter.health("real")
 
 
@@ -269,10 +298,39 @@ async def generate_adaptation(case_id: str, payload: PlanActionRequest, backgrou
 
 @app.post("/api/cases/{case_id}/questions", response_model=OperationAccepted, status_code=202)
 async def ask_question(case_id: str, payload: AskQuestionRequest, background: BackgroundTasks, user: User = Depends(current_user)) -> OperationAccepted:
-    get_case_or_404(case_id)
+    case = get_case_or_404(case_id)
     question, run = store.ask_question(case_id, payload.question)
-    background.add_task(store.complete_question, question.id)
+    background.add_task(answer_question_with_rag, question.id, case.id, run.id, payload.question)
     return OperationAccepted(run_id=run.id, status=run.status)
+
+
+async def answer_question_with_rag(question_id: str, case_id: str, run_id: str, question: str) -> None:
+    case = store.require_case(case_id)
+    plan = case.plans[0] if case.plans else None
+    run = store.require_run(run_id)
+    run.workflow_name = f"RAG workflow {rag_adapter.flow_id}"
+    run.workflow_version = "langflow-1.7.0"
+    if not rag_adapter.configured:
+        store.complete_question(question_id)
+        return
+    try:
+        result = await rag_adapter.answer_question(
+            case=case,
+            plan=plan,
+            run_id=run_id,
+            request_id=run.request_id,
+            question=question,
+            callback_url=f"{BACKEND_PUBLIC_URL}/api/agent-runs/{run_id}/callback",
+        )
+        if result.get("dispatched"):
+            run.result = {"dispatched": True, "callback_url": f"{BACKEND_PUBLIC_URL}/api/agent-runs/{run_id}/callback"}
+            return
+        store.complete_question(question_id, result["answer"], result["citations"])
+        run.result = {"answer": result["answer"], "citations": result["citations"]}
+        run.tool_calls_count = max(run.tool_calls_count or 0, 3)
+    except Exception as exc:
+        store.fail_question(question_id, "RAG_WORKFLOW_FAILED", "The knowledge workflow could not answer this question.")
+        run.error_message = f"{type(exc).__name__}: {str(exc)[:240]}"
 
 
 @app.get("/api/agent-runs", response_model=list[AgentRun])
@@ -314,6 +372,18 @@ async def workflow_callback(run_id: str, payload: CallbackPayload, authorization
         raise api_error(409, "CALLBACK_IDENTIFIER_MISMATCH", "Callback identifiers did not match the stored agent run.")
     if payload.status == RunStatus.COMPLETED and run.operation in {RunOperation.GENERATE_PLAN, RunOperation.REVISE_PLAN, RunOperation.ADAPT_PLAN}:
         store.complete_plan_run(run.id)
+    elif payload.status == RunStatus.COMPLETED and run.operation == RunOperation.ANSWER_QUESTION:
+        question = next((item for item in store.require_case(run.case_id).questions if item.run_id == run.id), None)
+        if not question:
+            raise api_error(404, "QUESTION_NOT_FOUND", "No saved question matched this agent run.")
+        answer = payload.answer or (payload.result or {}).get("answer")
+        citations = payload.citations or (payload.result or {}).get("citations") or []
+        if not isinstance(answer, str) or not answer.strip():
+            store.fail_question(question.id, "CALLBACK_MISSING_ANSWER", "The workflow callback did not include an answer.")
+            raise api_error(422, "CALLBACK_MISSING_ANSWER", "The workflow callback did not include an answer.")
+        if not isinstance(citations, list):
+            citations = []
+        store.complete_question(question.id, answer, [str(item) for item in citations])
     else:
         run.status = payload.status
         run.result = payload.result

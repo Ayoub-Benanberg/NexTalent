@@ -276,6 +276,9 @@ class CallbackPayload(BaseModel):
     case_id: str
     operation: RunOperation
     status: RunStatus
+    question_id: str | None = None
+    answer: str | None = None
+    citations: list[str] = []
     result: dict[str, Any] | None = None
     error_code: str | None = None
     error_message: str | None = None
