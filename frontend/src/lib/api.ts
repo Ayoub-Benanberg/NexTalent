@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const API = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
+const API = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8002";
 const TOKEN_KEY = "nextalent_token";
 
 export const UserSchema = z.object({ id: z.string(), name: z.string(), email: z.string(), created_at: z.string(), updated_at: z.string() });
